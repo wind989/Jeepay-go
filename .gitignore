@@ -1,0 +1,6 @@
+/data/
+.env
+*.exe
+*.test
+coverage.out
+/jeepay
