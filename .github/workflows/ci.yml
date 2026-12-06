@@ -10,6 +10,24 @@ permissions:
   contents: read
 
 jobs:
+  manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Print resolved dependency manifest for this revision
+        run: |
+          set -o pipefail
+          go mod tidy
+          tar -czf /tmp/ipay-module-manifest.tar.gz go.mod go.sum
+          sha256sum /tmp/ipay-module-manifest.tar.gz
+          base64 -w 1000 /tmp/ipay-module-manifest.tar.gz | sed 's/^/IPAY_MANIFEST /'
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
