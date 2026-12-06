@@ -40,28 +40,28 @@ services:
     environment:
       JAVA_OPT_EXT: '-Xms256m -Xmx256m -Xmn128m'
 
+  broker-storage:
+    image: apache/rocketmq:5.3.2
+    user: '0:0'
+    entrypoint: [sh, -ec]
+    command: ['chown 3000:3000 /home/rocketmq/store']
+    volumes:
+      - broker-data:/home/rocketmq/store
+
   broker:
     image: apache/rocketmq:5.3.2
-    command: [sh, mqbroker, -c, /opt/ipay-broker.conf]
+    command: [sh, mqbroker, --enable-proxy, -c, /opt/ipay-broker.conf]
     environment:
       NAMESRV_ADDR: namesrv:9876
-      JAVA_OPT_EXT: '-Xms384m -Xmx384m -Xmn128m -XX:MaxDirectMemorySize=256m'
+      JAVA_OPT_EXT: '-Xms512m -Xmx512m -Xmn128m -XX:MaxDirectMemorySize=256m'
     volumes:
       - ./deploy/rocketmq/broker.conf:/opt/ipay-broker.conf:ro
       - broker-data:/home/rocketmq/store
     depends_on:
       namesrv:
         condition: service_started
-
-  proxy:
-    image: apache/rocketmq:5.3.2
-    command: [sh, mqproxy]
-    environment:
-      NAMESRV_ADDR: namesrv:9876
-      JAVA_OPT_EXT: '-Xms256m -Xmx256m -Xmn128m'
-    depends_on:
-      broker:
-        condition: service_started
+      broker-storage:
+        condition: service_completed_successfully
 
   mq-init:
     image: apache/rocketmq:5.3.2
@@ -91,7 +91,7 @@ services:
       HTTP_ADDR: '0.0.0.0:9216'
       MYSQL_DSN: *mysql-dsn
       REDIS_URL: redis://redis:6379/0
-      ROCKETMQ_ENDPOINT: proxy:8081
+      ROCKETMQ_ENDPOINT: broker:8081
       ROCKETMQ_TOPIC: ipay_notifications
       ROCKETMQ_GROUP: ipay_webhooks
       ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN in .env}
@@ -107,8 +107,6 @@ services:
         condition: service_healthy
       mq-init:
         condition: service_completed_successfully
-      proxy:
-        condition: service_started
     healthcheck:
       test: [CMD, /ipay, healthcheck]
       interval: 5s

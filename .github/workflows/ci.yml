@@ -9,14 +9,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      COMPOSE_PROJECT_NAME: ipay-ci-${{ github.run_id }}-${{ github.run_attempt }}
-      NOTIFY_URL: http://127.0.0.1:9220/notify
-      APP_REQUESTS_PER_MINUTE: '60'
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +33,17 @@ jobs:
         run: |
           go test -race ./...
           go vet ./...
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      COMPOSE_PROJECT_NAME: ipay-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      NOTIFY_URL: http://127.0.0.1:9220/notify
+      APP_REQUESTS_PER_MINUTE: '60'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Configure isolated Compose environment
         run: |
           for key in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_TOKEN MOCK_CHANNEL_TOKEN; do

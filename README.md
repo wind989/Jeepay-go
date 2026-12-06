@@ -92,7 +92,7 @@ go build ./cmd/jeepay
 | `PAY_DATA_FILE` | 单进程模式的本地快照，默认 `data/payments.json` |
 | `REDIS_URL` | Redis 连接地址，设置后启用商户接口限流 |
 | `APP_REQUESTS_PER_MINUTE` | 每个商户应用每分钟请求上限，默认 `600` |
-| `ROCKETMQ_ENDPOINT` | RocketMQ 5 gRPC Proxy 地址，如 `proxy:8081`。设置后要求 MySQL |
+| `ROCKETMQ_ENDPOINT` | RocketMQ 5 gRPC Proxy 地址，如 Compose 的 `broker:8081`。设置后要求 MySQL |
 | `ROCKETMQ_TOPIC` / `ROCKETMQ_GROUP` | 通知主题、消费组，默认 `ipay_notifications` / `ipay_webhooks` |
 | `ROCKETMQ_ACCESS_KEY` / `ROCKETMQ_SECRET_KEY` | 启用 RocketMQ ACL 时使用的凭据 |
 | `ADMIN_TOKEN` | 运营接口的 Bearer 令牌，至少 32 字符 |
