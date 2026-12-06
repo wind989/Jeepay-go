@@ -1,23 +1,31 @@
 package pay
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"sort"
 	"time"
 )
 
 const MockWay = "MOCK_PAY"
 
 type Service struct {
-	store         *Store
+	store         repository
+	ctx           context.Context
 	notifyEnabled bool
 	now           func() time.Time
 }
 
-func NewService(store *Store, notifyEnabled bool) *Service {
-	return &Service{store: store, notifyEnabled: notifyEnabled, now: time.Now}
+func NewService(store repository, notifyEnabled bool) *Service {
+	return &Service{store: store, ctx: context.Background(), notifyEnabled: notifyEnabled, now: time.Now}
+}
+
+func (s *Service) WithContext(ctx context.Context) *Service {
+	request := *s
+	request.ctx = ctx
+	return &request
 }
 
 func randomID(prefix string, size int) (string, error) {
@@ -33,12 +41,8 @@ func (s *Service) CreateMerchant(id, name string) (Merchant, error) {
 		return Merchant{}, ErrInvalid
 	}
 	merchant := Merchant{ID: id, Name: name, CreatedAt: s.now().UTC()}
-	err := s.store.update(func(data *snapshot) (bool, error) {
-		if _, exists := data.Merchants[id]; exists {
-			return false, ErrConflict
-		}
-		data.Merchants[id] = merchant
-		return true, nil
+	err := s.store.mutate(s.ctx, func(tx records) error {
+		return tx.insertMerchant(merchant)
 	})
 	return merchant, err
 }
@@ -52,24 +56,17 @@ func (s *Service) CreateApp(merchantID, id, name string, notify bool) (App, erro
 		return App{}, err
 	}
 	app := App{ID: id, MerchantID: merchantID, Name: name, Secret: secret, Notify: notify, CreatedAt: s.now().UTC()}
-	err = s.store.update(func(data *snapshot) (bool, error) {
-		if _, exists := data.Merchants[merchantID]; !exists {
-			return false, ErrNotFound
+	err = s.store.mutate(s.ctx, func(tx records) error {
+		if _, err := tx.merchant(merchantID); err != nil {
+			return err
 		}
-		if _, exists := data.Apps[id]; exists {
-			return false, ErrConflict
-		}
-		data.Apps[id] = app
-		return true, nil
+		return tx.insertApp(app)
 	})
 	return app, err
 }
 
-func (s *Service) App(id string) (App, bool) {
-	var app App
-	var exists bool
-	s.store.read(func(data snapshot) { app, exists = data.Apps[id] })
-	return app, exists
+func (s *Service) FindApp(id string) (App, error) {
+	return readRecord(s, func(tx records) (App, error) { return tx.app(id) })
 }
 
 func orderKey(appID, merchantNo string) string {
@@ -91,19 +88,22 @@ func (s *Service) CreateOrder(app App, in CreateOrder) (Order, error) {
 		return Order{}, err
 	}
 	var result Order
-	err := s.store.update(func(data *snapshot) (bool, error) {
-		key := orderKey(app.ID, in.MerchantOrderNo)
-		if id, exists := data.OrderIndex[key]; exists {
-			result = data.Orders[id]
+	err := s.store.mutate(s.ctx, func(tx records) error {
+		existing, err := tx.orderByNumber(app.ID, in.MerchantOrderNo)
+		if err == nil {
+			result = existing
 			if result.Amount != in.Amount || result.Currency != in.Currency ||
 				result.Subject != in.Subject || result.WayCode != in.WayCode {
-				return false, ErrConflict
+				return ErrConflict
 			}
-			return false, nil
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
 		}
 		id, err := randomID("P", 16)
 		if err != nil {
-			return false, err
+			return err
 		}
 		now := s.now().UTC()
 		result = Order{
@@ -111,9 +111,7 @@ func (s *Service) CreateOrder(app App, in CreateOrder) (Order, error) {
 			Amount: in.Amount, Currency: in.Currency, Subject: in.Subject, WayCode: in.WayCode,
 			ChannelOrderID: "mock-" + id, Status: Pending, CreatedAt: now, UpdatedAt: now,
 		}
-		data.Orders[id] = result
-		data.OrderIndex[key] = id
-		return true, nil
+		return tx.insertOrder(result)
 	})
 	return result, err
 }
@@ -123,15 +121,16 @@ func (s *Service) QueryOrder(appID, id, merchantNo string) (Order, error) {
 		(merchantNo != "" && !ValidID(merchantNo)) {
 		return Order{}, ErrInvalid
 	}
-	var result Order
-	var exists bool
-	s.store.read(func(data snapshot) {
+	result, err := readRecord(s, func(tx records) (Order, error) {
 		if merchantNo != "" {
-			id = data.OrderIndex[orderKey(appID, merchantNo)]
+			return tx.orderByNumber(appID, merchantNo)
 		}
-		result, exists = data.Orders[id]
+		return tx.order(id)
 	})
-	if !exists || result.AppID != appID {
+	if err != nil {
+		return Order{}, err
+	}
+	if result.AppID != appID {
 		return Order{}, ErrNotFound
 	}
 	return result, nil
@@ -142,21 +141,23 @@ func (s *Service) CloseOrder(appID, id string) (Order, error) {
 		return Order{}, ErrInvalid
 	}
 	var result Order
-	err := s.store.update(func(data *snapshot) (bool, error) {
-		order, exists := data.Orders[id]
-		if !exists || order.AppID != appID {
-			return false, ErrNotFound
+	err := s.store.mutate(s.ctx, func(tx records) error {
+		order, err := tx.order(id)
+		if err != nil {
+			return err
+		}
+		if order.AppID != appID {
+			return ErrNotFound
 		}
 		result = order
 		if result.Status == Closed {
-			return false, nil
+			return nil
 		}
 		if result.Status != Pending {
-			return false, ErrState
+			return ErrState
 		}
 		result.Status, result.UpdatedAt = Closed, s.now().UTC()
-		data.Orders[id] = result
-		return true, nil
+		return tx.saveOrder(result)
 	})
 	return result, err
 }
@@ -169,25 +170,27 @@ func (s *Service) ConfirmPayment(in ChannelPayment) (Order, error) {
 		return Order{}, err
 	}
 	var result Order
-	err := s.store.update(func(data *snapshot) (bool, error) {
-		order, exists := data.Orders[in.OrderID]
-		if !exists {
-			return false, ErrNotFound
+	err := s.store.mutate(s.ctx, func(tx records) error {
+		order, err := tx.order(in.OrderID)
+		if err != nil {
+			return err
 		}
 		result = order
 		if order.WayCode != MockWay || order.ChannelOrderID != in.ChannelOrderID ||
 			order.Amount != in.Amount || order.Currency != in.Currency {
-			return false, ErrConflict
+			return ErrConflict
 		}
 		switch order.Status {
 		case Paid, Refunded:
-			return false, nil
+			return nil
 		case Pending:
 			result.Status, result.UpdatedAt = Paid, s.now().UTC()
-			data.Orders[order.ID] = result
-			return enqueue(data, "PAYMENT_SUCCEEDED", result, nil)
+			if err := tx.saveOrder(result); err != nil {
+				return err
+			}
+			return s.enqueue(tx, "PAYMENT_SUCCEEDED", result, nil)
 		default:
-			return false, ErrState
+			return ErrState
 		}
 	})
 	return result, err
@@ -201,43 +204,58 @@ func (s *Service) CreateRefund(appID string, in CreateRefund) (Refund, error) {
 		return Refund{}, err
 	}
 	var result Refund
-	err := s.store.update(func(data *snapshot) (bool, error) {
-		key := orderKey(appID, in.MerchantRefundNo)
-		if id, exists := data.RefundIndex[key]; exists {
-			result = data.Refunds[id]
+	err := s.store.mutate(s.ctx, func(tx records) error {
+		existing, err := tx.refundByNumber(appID, in.MerchantRefundNo)
+		if err == nil {
+			result = existing
 			if result.OrderID != in.OrderID || result.Amount != in.Amount || result.Reason != in.Reason {
-				return false, ErrConflict
+				return ErrConflict
 			}
-			return false, nil
+			return nil
 		}
-		order, exists := data.Orders[in.OrderID]
-		if !exists || order.AppID != appID {
-			return false, ErrNotFound
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		order, err := tx.order(in.OrderID)
+		if err != nil {
+			return err
+		}
+		if order.AppID != appID {
+			return ErrNotFound
+		}
+		// A retry can arrive while a competing request holds the order lock.
+		// Check again before evaluating the now-changed state or refund balance.
+		existing, err = tx.refundByNumber(appID, in.MerchantRefundNo)
+		if err == nil {
+			result = existing
+			if result.OrderID != in.OrderID || result.Amount != in.Amount || result.Reason != in.Reason {
+				return ErrConflict
+			}
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
 		}
 		if order.Status != Paid {
-			return false, ErrState
+			return ErrState
 		}
-		available := order.Amount - order.RefundedAmount
-		for _, refund := range data.Refunds {
-			if refund.OrderID == order.ID && refund.Status == Pending {
-				available -= refund.Amount
-			}
+		reserved, err := tx.reservedAmount(order.ID)
+		if err != nil {
+			return err
 		}
-		if in.Amount > available {
-			return false, fmt.Errorf("%w: amount exceeds refundable balance", ErrConflict)
+		if in.Amount > order.Amount-order.RefundedAmount-reserved {
+			return fmt.Errorf("%w: amount exceeds refundable balance", ErrConflict)
 		}
 		id, err := randomID("R", 16)
 		if err != nil {
-			return false, err
+			return err
 		}
 		now := s.now().UTC()
 		result = Refund{
 			ID: id, OrderID: order.ID, AppID: appID, MerchantRefundNo: in.MerchantRefundNo,
 			Amount: in.Amount, Reason: in.Reason, Status: Pending, CreatedAt: now, UpdatedAt: now,
 		}
-		data.Refunds[id] = result
-		data.RefundIndex[key] = id
-		return true, nil
+		return tx.insertRefund(result)
 	})
 	return result, err
 }
@@ -247,15 +265,16 @@ func (s *Service) QueryRefund(appID, id, merchantNo string) (Refund, error) {
 		(merchantNo != "" && !ValidID(merchantNo)) {
 		return Refund{}, ErrInvalid
 	}
-	var result Refund
-	var exists bool
-	s.store.read(func(data snapshot) {
+	result, err := readRecord(s, func(tx records) (Refund, error) {
 		if merchantNo != "" {
-			id = data.RefundIndex[orderKey(appID, merchantNo)]
+			return tx.refundByNumber(appID, merchantNo)
 		}
-		result, exists = data.Refunds[id]
+		return tx.refund(id)
 	})
-	if !exists || result.AppID != appID {
+	if err != nil {
+		return Refund{}, err
+	}
+	if result.AppID != appID {
 		return Refund{}, ErrNotFound
 	}
 	return result, nil
@@ -273,40 +292,51 @@ func (s *Service) ConfirmRefund(in ChannelRefund) (Refund, error) {
 		target, eventType = RefundSucceeded, "REFUND_SUCCEEDED"
 	}
 	var result Refund
-	err := s.store.update(func(data *snapshot) (bool, error) {
-		refund, exists := data.Refunds[in.RefundID]
-		if !exists {
-			return false, ErrNotFound
+	err := s.store.mutate(s.ctx, func(tx records) error {
+		refund, err := tx.refund(in.RefundID)
+		if err != nil {
+			return err
 		}
 		result = refund
 		if refund.Amount != in.Amount {
-			return false, ErrConflict
+			return ErrConflict
 		}
 		if refund.Status == target {
-			return false, nil
+			return nil
 		}
 		if refund.Status != Pending {
-			return false, ErrState
+			return ErrState
+		}
+		order, err := tx.order(refund.OrderID)
+		if err != nil {
+			return err
 		}
 		result.Status, result.UpdatedAt = target, s.now().UTC()
-		data.Refunds[refund.ID] = result
-		order := data.Orders[refund.OrderID]
+		if err := tx.saveRefund(result); err != nil {
+			return err
+		}
 		if in.Succeeded {
 			order.RefundedAmount += refund.Amount
 			order.UpdatedAt = result.UpdatedAt
 			if order.RefundedAmount == order.Amount {
 				order.Status = Refunded
 			}
-			data.Orders[order.ID] = order
+			if err := tx.saveOrder(order); err != nil {
+				return err
+			}
 		}
-		return enqueue(data, eventType, order, &result)
+		return s.enqueue(tx, eventType, order, &result)
 	})
 	return result, err
 }
 
-func enqueue(data *snapshot, eventType string, order Order, refund *Refund) (bool, error) {
-	if !data.Apps[order.AppID].Notify {
-		return true, nil
+func (s *Service) enqueue(tx records, eventType string, order Order, refund *Refund) error {
+	app, err := tx.app(order.AppID)
+	if err != nil {
+		return err
+	}
+	if !app.Notify {
+		return nil
 	}
 	id, createdAt := order.ID, order.UpdatedAt
 	if refund != nil {
@@ -316,49 +346,42 @@ func enqueue(data *snapshot, eventType string, order Order, refund *Refund) (boo
 	}
 	event := Event{ID: id + "-" + eventType, Type: eventType, AppID: order.AppID,
 		Order: &order, Refund: refund, CreatedAt: createdAt}
-	data.Deliveries[event.ID] = Delivery{Event: event, NextAttempt: event.CreatedAt}
-	return true, nil
+	return tx.insertDelivery(Delivery{Event: event, NextAttempt: event.CreatedAt})
 }
 
 func (s *Service) DueDeliveries(limit int) []Delivery {
-	ready := make([]Delivery, 0)
-	now := s.now()
-	s.store.read(func(data snapshot) {
-		for _, delivery := range data.Deliveries {
-			if !delivery.Delivered && !delivery.Exhausted && !delivery.NextAttempt.After(now) {
-				ready = append(ready, delivery)
-			}
-		}
-	})
-	sort.Slice(ready, func(i, j int) bool {
-		if ready[i].NextAttempt.Equal(ready[j].NextAttempt) {
-			return ready[i].Event.ID < ready[j].Event.ID
-		}
-		return ready[i].NextAttempt.Before(ready[j].NextAttempt)
-	})
-	if len(ready) > limit {
-		ready = ready[:limit]
-	}
+	ready, _ := s.PendingDeliveries(limit)
 	return ready
 }
 
+func (s *Service) PendingDeliveries(limit int) ([]Delivery, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return readRecord(s, func(tx records) ([]Delivery, error) {
+		return tx.dueDeliveries(s.now().UTC(), limit)
+	})
+}
+
 func (s *Service) RecordDelivery(eventID string, sent bool) error {
-	return s.store.update(func(data *snapshot) (bool, error) {
-		delivery, exists := data.Deliveries[eventID]
-		if !exists {
-			return false, ErrNotFound
+	return s.store.mutate(s.ctx, func(tx records) error {
+		delivery, err := tx.delivery(eventID)
+		if err != nil {
+			return err
 		}
 		if delivery.Delivered || delivery.Exhausted {
-			return false, nil
+			return nil
 		}
-		delivery.Attempts++
-		delivery.Delivered = sent
-		delivery.Exhausted = !sent && delivery.Attempts >= 6
-		if !sent && !delivery.Exhausted {
-			delay := time.Duration(1<<delivery.Attempts) * time.Second
-			delivery.NextAttempt = s.now().UTC().Add(delay)
-		}
-		data.Deliveries[eventID] = delivery
-		return true, nil
+		return tx.saveDelivery(deliveryResult(delivery, sent, s.now().UTC()))
 	})
+}
+
+func deliveryResult(delivery Delivery, sent bool, now time.Time) Delivery {
+	delivery.Attempts++
+	delivery.Delivered = sent
+	delivery.Exhausted = !sent && delivery.Attempts >= 6
+	if !sent && !delivery.Exhausted {
+		delivery.NextAttempt = now.Add(time.Duration(1<<delivery.Attempts) * time.Second)
+	}
+	return delivery
 }

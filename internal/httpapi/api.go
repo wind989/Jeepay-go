@@ -2,14 +2,18 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"jeepay-go/internal/pay"
 	"jeepay-go/internal/sign"
@@ -20,6 +24,16 @@ const maxBody = 64 << 10
 type API struct {
 	service *pay.Service
 	logger  *slog.Logger
+	options Options
+}
+
+type Limiter interface {
+	Allow(context.Context, string) (bool, time.Duration, error)
+}
+
+type Options struct {
+	Limiter Limiter
+	Ready   func(context.Context) error
 }
 
 type envelope struct {
@@ -31,21 +45,53 @@ type envelope struct {
 type operation func(*http.Request, []byte, pay.App) (any, error)
 
 func New(service *pay.Service, adminToken, channelToken string, logger *slog.Logger) http.Handler {
-	api := &API{service: service, logger: logger}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	return NewGateway(service, adminToken, channelToken, logger, Options{})
+}
+
+func NewGateway(service *pay.Service, adminToken, channelToken string, logger *slog.Logger, options Options) http.Handler {
+	api := &API{service: service, logger: logger, options: options}
+	router := gin.New()
+	router.RedirectTrailingSlash = false
+	router.HandleMethodNotAllowed = true
+	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
+		logger.Error("HTTP handler panic", "method", c.Request.Method, "route", c.FullPath())
+		if !c.Writer.Written() {
+			write(c.Writer, http.StatusInternalServerError, envelope{Code: "INTERNAL_ERROR"})
+		}
+		c.Abort()
+	}))
+	router.GET("/healthz", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusOK, envelope{Code: "OK", Data: map[string]string{"status": "up"}})
+	}))
+	router.GET("/readyz", gin.WrapF(api.ready))
+	admin := router.Group("/admin/merchants")
+	admin.POST("", gin.WrapF(api.protected(adminToken, http.StatusCreated, api.createMerchant)))
+	admin.POST("/:mchNo/apps", func(c *gin.Context) {
+		c.Request.SetPathValue("mchNo", c.Param("mchNo"))
+		api.protected(adminToken, http.StatusCreated, api.createApp)(c.Writer, c.Request)
 	})
-	mux.HandleFunc("POST /admin/merchants", api.protected(adminToken, http.StatusCreated, api.createMerchant))
-	mux.HandleFunc("POST /admin/merchants/{mchNo}/apps", api.protected(adminToken, http.StatusCreated, api.createApp))
-	mux.HandleFunc("POST /api/pay/unifiedOrder", api.merchant(api.createOrder))
-	mux.HandleFunc("GET /api/pay/query", api.merchant(api.queryOrder))
-	mux.HandleFunc("POST /api/pay/close", api.merchant(api.closeOrder))
-	mux.HandleFunc("POST /api/refund/refundOrder", api.merchant(api.createRefund))
-	mux.HandleFunc("GET /api/refund/query", api.merchant(api.queryRefund))
-	mux.HandleFunc("POST /channel/mock/payment", api.protected(channelToken, http.StatusOK, api.confirmPayment))
-	mux.HandleFunc("POST /channel/mock/refund", api.protected(channelToken, http.StatusOK, api.confirmRefund))
-	return mux
+	merchant := router.Group("/api")
+	merchant.POST("/pay/unifiedOrder", gin.WrapF(api.merchant(api.createOrder)))
+	merchant.GET("/pay/query", gin.WrapF(api.merchant(api.queryOrder)))
+	merchant.POST("/pay/close", gin.WrapF(api.merchant(api.closeOrder)))
+	merchant.POST("/refund/refundOrder", gin.WrapF(api.merchant(api.createRefund)))
+	merchant.GET("/refund/query", gin.WrapF(api.merchant(api.queryRefund)))
+	channel := router.Group("/channel/mock")
+	channel.POST("/payment", gin.WrapF(api.protected(channelToken, http.StatusOK, api.confirmPayment)))
+	channel.POST("/refund", gin.WrapF(api.protected(channelToken, http.StatusOK, api.confirmRefund)))
+	return router
+}
+
+func (api *API) ready(w http.ResponseWriter, r *http.Request) {
+	if api.options.Ready != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if err := api.options.Ready(ctx); err != nil {
+			write(w, http.StatusServiceUnavailable, envelope{Code: "NOT_READY"})
+			return
+		}
+	}
+	write(w, http.StatusOK, envelope{Code: "OK", Data: map[string]string{"status": "ready"}})
 }
 
 func (api *API) protected(token string, status int, op operation) http.HandlerFunc {
@@ -66,9 +112,18 @@ func (api *API) protected(token string, status int, op operation) http.HandlerFu
 func (api *API) merchant(op operation) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		appID, timestamp := r.Header.Get(sign.AppHeader), r.Header.Get(sign.TimeHeader)
-		app, ok := api.service.App(appID)
-		if !ok || !sign.Fresh(timestamp, time.Now()) {
+		if !pay.ValidID(appID) || !sign.Fresh(timestamp, time.Now()) {
 			write(w, http.StatusUnauthorized, envelope{Code: "UNAUTHORIZED"})
+			return
+		}
+		app, err := api.service.WithContext(r.Context()).FindApp(appID)
+		if errors.Is(err, pay.ErrNotFound) {
+			write(w, http.StatusUnauthorized, envelope{Code: "UNAUTHORIZED"})
+			return
+		}
+		if err != nil {
+			api.logger.Error("load merchant application", "error", err)
+			write(w, http.StatusServiceUnavailable, envelope{Code: "NOT_READY"})
 			return
 		}
 		data, ok := read(w, r)
@@ -79,6 +134,20 @@ func (api *API) merchant(op operation) http.HandlerFunc {
 		if !sign.Equal(expected, r.Header.Get(sign.SignatureHeader)) {
 			write(w, http.StatusUnauthorized, envelope{Code: "UNAUTHORIZED"})
 			return
+		}
+		if api.options.Limiter != nil {
+			allowed, retryAfter, err := api.options.Limiter.Allow(r.Context(), app.ID)
+			if err != nil {
+				api.logger.Warn("rate limit unavailable", "error", err)
+				write(w, http.StatusServiceUnavailable, envelope{Code: "RATE_LIMIT_UNAVAILABLE"})
+				return
+			}
+			if !allowed {
+				seconds := max(1, int64((retryAfter+time.Second-1)/time.Second))
+				w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+				write(w, http.StatusTooManyRequests, envelope{Code: "RATE_LIMITED"})
+				return
+			}
 		}
 		api.respond(w, http.StatusOK, r, data, app, op)
 	}
@@ -157,7 +226,7 @@ func (api *API) createMerchant(r *http.Request, data []byte, _ pay.App) (any, er
 	if err != nil {
 		return nil, err
 	}
-	return api.service.CreateMerchant(body.ID, body.Name)
+	return api.service.WithContext(r.Context()).CreateMerchant(body.ID, body.Name)
 }
 
 func (api *API) createApp(r *http.Request, data []byte, _ pay.App) (any, error) {
@@ -169,15 +238,15 @@ func (api *API) createApp(r *http.Request, data []byte, _ pay.App) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	return api.service.CreateApp(r.PathValue("mchNo"), body.ID, body.Name, body.Notify)
+	return api.service.WithContext(r.Context()).CreateApp(r.PathValue("mchNo"), body.ID, body.Name, body.Notify)
 }
 
-func (api *API) createOrder(_ *http.Request, data []byte, app pay.App) (any, error) {
+func (api *API) createOrder(r *http.Request, data []byte, app pay.App) (any, error) {
 	body, err := decode[pay.CreateOrder](data)
 	if err != nil {
 		return nil, err
 	}
-	return api.service.CreateOrder(app, body)
+	return api.service.WithContext(r.Context()).CreateOrder(app, body)
 }
 
 func (api *API) queryOrder(r *http.Request, _ []byte, app pay.App) (any, error) {
@@ -185,25 +254,25 @@ func (api *API) queryOrder(r *http.Request, _ []byte, app pay.App) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	return api.service.QueryOrder(app.ID, id, merchantNo)
+	return api.service.WithContext(r.Context()).QueryOrder(app.ID, id, merchantNo)
 }
 
-func (api *API) closeOrder(_ *http.Request, data []byte, app pay.App) (any, error) {
+func (api *API) closeOrder(r *http.Request, data []byte, app pay.App) (any, error) {
 	body, err := decode[struct {
 		ID string `json:"payOrderId"`
 	}](data)
 	if err != nil {
 		return nil, err
 	}
-	return api.service.CloseOrder(app.ID, body.ID)
+	return api.service.WithContext(r.Context()).CloseOrder(app.ID, body.ID)
 }
 
-func (api *API) createRefund(_ *http.Request, data []byte, app pay.App) (any, error) {
+func (api *API) createRefund(r *http.Request, data []byte, app pay.App) (any, error) {
 	body, err := decode[pay.CreateRefund](data)
 	if err != nil {
 		return nil, err
 	}
-	return api.service.CreateRefund(app.ID, body)
+	return api.service.WithContext(r.Context()).CreateRefund(app.ID, body)
 }
 
 func (api *API) queryRefund(r *http.Request, _ []byte, app pay.App) (any, error) {
@@ -211,18 +280,18 @@ func (api *API) queryRefund(r *http.Request, _ []byte, app pay.App) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	return api.service.QueryRefund(app.ID, id, merchantNo)
+	return api.service.WithContext(r.Context()).QueryRefund(app.ID, id, merchantNo)
 }
 
-func (api *API) confirmPayment(_ *http.Request, data []byte, _ pay.App) (any, error) {
+func (api *API) confirmPayment(r *http.Request, data []byte, _ pay.App) (any, error) {
 	body, err := decode[pay.ChannelPayment](data)
 	if err != nil {
 		return nil, err
 	}
-	return api.service.ConfirmPayment(body)
+	return api.service.WithContext(r.Context()).ConfirmPayment(body)
 }
 
-func (api *API) confirmRefund(_ *http.Request, data []byte, _ pay.App) (any, error) {
+func (api *API) confirmRefund(r *http.Request, data []byte, _ pay.App) (any, error) {
 	body, err := decode[struct {
 		ID        string `json:"refundOrderId"`
 		Amount    int64  `json:"refundAmount"`
@@ -231,7 +300,7 @@ func (api *API) confirmRefund(_ *http.Request, data []byte, _ pay.App) (any, err
 	if err != nil || body.Succeeded == nil {
 		return nil, pay.ErrInvalid
 	}
-	return api.service.ConfirmRefund(pay.ChannelRefund{
+	return api.service.WithContext(r.Context()).ConfirmRefund(pay.ChannelRefund{
 		RefundID: body.ID, Amount: body.Amount, Succeeded: *body.Succeeded,
 	})
 }

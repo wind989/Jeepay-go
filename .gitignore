@@ -1,5 +1,6 @@
 /data/
 .env
+__pycache__/
 *.exe
 *.test
 coverage.out

@@ -1,0 +1,56 @@
+name: iPay CI
+
+on:
+  push:
+    branches: [main, full-stack]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: ipay-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      NOTIFY_URL: http://127.0.0.1:9220/notify
+      APP_REQUESTS_PER_MINUTE: '60'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Resolve dependencies
+        run: go mod tidy
+      - name: Save dependency manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-module-manifest
+          path: |
+            go.mod
+            go.sum
+          retention-days: 3
+      - name: Unit tests and static analysis
+        run: |
+          go test -race ./...
+          go vet ./...
+      - name: Configure isolated Compose environment
+        run: |
+          for key in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_TOKEN MOCK_CHANNEL_TOKEN; do
+            printf '%s=%s\n' "$key" "$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          done
+      - name: Start MySQL, Redis, RocketMQ and gateway
+        run: docker compose up -d --build --wait --wait-timeout 240
+      - name: Verify the payment and notification flow
+        run: python3 scripts/stack-smoke.py
+      - name: Show errors on failure
+        if: failure()
+        run: docker compose ps -a && docker compose logs --no-color --tail 80
+      - name: Stop test services
+        if: always()
+        run: docker compose down --volumes --remove-orphans

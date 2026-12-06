@@ -66,7 +66,15 @@ func (worker *Worker) Run(ctx context.Context) {
 }
 
 func (worker *Worker) deliverDue(ctx context.Context) {
-	for _, delivery := range worker.service.DueDeliveries(32) {
+	service := worker.service.WithContext(ctx)
+	deliveries, err := service.PendingDeliveries(32)
+	if err != nil {
+		if ctx.Err() == nil {
+			worker.logger.Error("load pending notifications", "error", err)
+		}
+		return
+	}
+	for _, delivery := range deliveries {
 		if ctx.Err() != nil {
 			return
 		}
@@ -78,16 +86,16 @@ func (worker *Worker) deliverDue(ctx context.Context) {
 		if err != nil {
 			worker.logger.Warn("merchant notification failed", "event_id", event.ID, "attempt", delivery.Attempts+1)
 		}
-		if err := worker.service.RecordDelivery(event.ID, err == nil); err != nil {
+		if err := service.RecordDelivery(event.ID, err == nil); err != nil {
 			worker.logger.Error("record notification outcome failed", "event_id", event.ID, "error", err)
 		}
 	}
 }
 
 func (worker *Worker) deliver(ctx context.Context, event pay.Event) error {
-	app, exists := worker.service.App(event.AppID)
-	if !exists {
-		return pay.ErrNotFound
+	app, err := worker.service.WithContext(ctx).FindApp(event.AppID)
+	if err != nil {
+		return err
 	}
 	body, err := json.Marshal(event)
 	if err != nil {

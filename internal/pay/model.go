@@ -28,14 +28,14 @@ var (
 )
 
 type Merchant struct {
-	ID        string    `json:"mchNo"`
+	ID        string    `json:"mchNo" gorm:"size:64;primaryKey"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
 type App struct {
-	ID         string    `json:"appId"`
-	MerchantID string    `json:"mchNo"`
+	ID         string    `json:"appId" gorm:"size:64;primaryKey"`
+	MerchantID string    `json:"mchNo" gorm:"size:64;index;not null"`
 	Name       string    `json:"name"`
 	Secret     string    `json:"secret"`
 	Notify     bool      `json:"notify"`
@@ -43,10 +43,10 @@ type App struct {
 }
 
 type Order struct {
-	ID              string    `json:"payOrderId"`
-	MerchantID      string    `json:"mchNo"`
-	AppID           string    `json:"appId"`
-	MerchantOrderNo string    `json:"mchOrderNo"`
+	ID              string    `json:"payOrderId" gorm:"size:64;primaryKey"`
+	MerchantID      string    `json:"mchNo" gorm:"size:64;not null"`
+	AppID           string    `json:"appId" gorm:"size:64;not null;uniqueIndex:uq_order_number,priority:1"`
+	MerchantOrderNo string    `json:"mchOrderNo" gorm:"size:64;not null;uniqueIndex:uq_order_number,priority:2"`
 	Amount          int64     `json:"amount"`
 	Currency        string    `json:"currency"`
 	Subject         string    `json:"subject"`
@@ -67,13 +67,13 @@ type CreateOrder struct {
 }
 
 type Refund struct {
-	ID               string    `json:"refundOrderId"`
-	OrderID          string    `json:"payOrderId"`
-	AppID            string    `json:"appId"`
-	MerchantRefundNo string    `json:"mchRefundNo"`
+	ID               string    `json:"refundOrderId" gorm:"size:64;primaryKey"`
+	OrderID          string    `json:"payOrderId" gorm:"size:64;not null;index:idx_refund_reservation,priority:1"`
+	AppID            string    `json:"appId" gorm:"size:64;not null;uniqueIndex:uq_refund_number,priority:1"`
+	MerchantRefundNo string    `json:"mchRefundNo" gorm:"size:64;not null;uniqueIndex:uq_refund_number,priority:2"`
 	Amount           int64     `json:"refundAmount"`
 	Reason           string    `json:"reason"`
-	Status           Status    `json:"status"`
+	Status           Status    `json:"status" gorm:"size:16;not null;index:idx_refund_reservation,priority:2"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 }

@@ -1,0 +1,124 @@
+name: ipay
+
+x-gateway-build: &gateway-build
+  image: ipay-gateway:local
+  build: .
+
+x-mysql-dsn: &mysql-dsn 'ipay:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@tcp(mysql:3306)/ipay?charset=utf8mb4&parseTime=true&loc=UTC'
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ipay
+      MYSQL_USER: ipay
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$$MYSQL_USER" -D "$$MYSQL_DATABASE" -e "SELECT 1"']
+      interval: 5s
+      timeout: 4s
+      retries: 25
+      start_period: 15s
+
+  redis:
+    image: redis:7.4-alpine
+    command: [redis-server, --appendonly, 'yes']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  namesrv:
+    image: apache/rocketmq:5.3.2
+    command: [sh, mqnamesrv]
+    environment:
+      JAVA_OPT_EXT: '-Xms256m -Xmx256m -Xmn128m'
+
+  broker:
+    image: apache/rocketmq:5.3.2
+    command: [sh, mqbroker, -c, /opt/ipay-broker.conf]
+    environment:
+      NAMESRV_ADDR: namesrv:9876
+      JAVA_OPT_EXT: '-Xms384m -Xmx384m -Xmn128m -XX:MaxDirectMemorySize=256m'
+    volumes:
+      - ./deploy/rocketmq/broker.conf:/opt/ipay-broker.conf:ro
+      - broker-data:/home/rocketmq/store
+    depends_on:
+      namesrv:
+        condition: service_started
+
+  proxy:
+    image: apache/rocketmq:5.3.2
+    command: [sh, mqproxy]
+    environment:
+      NAMESRV_ADDR: namesrv:9876
+      JAVA_OPT_EXT: '-Xms256m -Xmx256m -Xmn128m'
+    depends_on:
+      broker:
+        condition: service_started
+
+  mq-init:
+    image: apache/rocketmq:5.3.2
+    command: [sh, /opt/ipay-init.sh]
+    environment:
+      NAMESRV_ADDR: namesrv:9876
+      JAVA_OPT_EXT: '-Xms128m -Xmx128m -Xmn64m'
+    volumes:
+      - ./deploy/rocketmq/init.sh:/opt/ipay-init.sh:ro
+    depends_on:
+      broker:
+        condition: service_started
+
+  migrate:
+    <<: *gateway-build
+    command: [migrate]
+    environment:
+      MYSQL_DSN: *mysql-dsn
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  gateway:
+    <<: *gateway-build
+    command: [serve]
+    environment:
+      HTTP_ADDR: '0.0.0.0:9216'
+      MYSQL_DSN: *mysql-dsn
+      REDIS_URL: redis://redis:6379/0
+      ROCKETMQ_ENDPOINT: proxy:8081
+      ROCKETMQ_TOPIC: ipay_notifications
+      ROCKETMQ_GROUP: ipay_webhooks
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN in .env}
+      MOCK_CHANNEL_TOKEN: ${MOCK_CHANNEL_TOKEN:?Set MOCK_CHANNEL_TOKEN in .env}
+      APP_REQUESTS_PER_MINUTE: ${APP_REQUESTS_PER_MINUTE:-600}
+      NOTIFY_URL: ${NOTIFY_URL:-}
+    ports:
+      - '127.0.0.1:${APP_PORT:-9216}:9216'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mq-init:
+        condition: service_completed_successfully
+      proxy:
+        condition: service_started
+    healthcheck:
+      test: [CMD, /ipay, healthcheck]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    restart: unless-stopped
+    stop_grace_period: 25s
+
+volumes:
+  mysql-data:
+  redis-data:
+  broker-data:
