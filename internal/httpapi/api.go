@@ -79,6 +79,7 @@ func NewGateway(service *pay.Service, adminToken, channelToken string, logger *s
 	channel := router.Group("/channel/mock")
 	channel.POST("/payment", gin.WrapF(api.protected(channelToken, http.StatusOK, api.confirmPayment)))
 	channel.POST("/refund", gin.WrapF(api.protected(channelToken, http.StatusOK, api.confirmRefund)))
+	api.addConsole(router, adminToken, channelToken)
 	return router
 }
 

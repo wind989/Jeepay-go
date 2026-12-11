@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{.Title}}{{if .Portal}} · {{.Portal}}{{end}} · iPay</title>
+    <link rel="stylesheet" href="/console.css">
+</head>
+<body class="theme-{{.Role}}">
+{{if eq .Section "landing"}}
+    <main class="entry">
+        <div class="brand"><span class="brand-mark">i</span><strong>iPay</strong></div>
+        <h1>支付控制台</h1>
+        <div class="portals">
+            <a class="portal-card" href="/manager/">
+                <span class="portal-symbol" aria-hidden="true">运</span>
+                <h2>运营后台</h2>
+                <p>管理商户、应用及支付交易</p>
+                <span class="portal-link">进入运营后台 <span aria-hidden="true">→</span></span>
+            </a>
+            <a class="portal-card" href="/merchant/">
+                <span class="portal-symbol merchant-symbol" aria-hidden="true">商</span>
+                <h2>商户后台</h2>
+                <p>下单、查单、申请退款及查看通知</p>
+                <span class="portal-link">进入商户后台 <span aria-hidden="true">→</span></span>
+            </a>
+        </div>
+    </main>
+{{else if eq .Section "login"}}
+    <main class="entry login">
+        <a class="brand" href="/"><span class="brand-mark">i</span><strong>iPay</strong></a>
+        <section class="panel login-panel">
+            <h1>{{.Portal}}</h1>
+            {{if .Problem}}<p class="feedback problem" role="alert">{{.Problem}}</p>{{end}}
+            <form method="post" action="{{.Base}}/login" class="field-stack">
+                {{if .Admin}}
+                    <label>运营令牌<input name="credential" type="password" autocomplete="current-password" required autofocus></label>
+                    <p class="hint">使用项目配置中的 ADMIN_TOKEN。</p>
+                {{else}}
+                    <label>应用 ID<input name="appId" value="{{.App.ID}}" maxlength="64" autocomplete="username" spellcheck="false" required autofocus></label>
+                    <label>应用密钥<input name="credential" type="password" autocomplete="current-password" required></label>
+                    <p class="hint">应用 ID 和密钥由运营后台创建应用时提供。</p>
+                {{end}}
+                <button class="primary">登录{{.Portal}}</button>
+            </form>
+        </section>
+        <a class="muted" href="/">返回入口</a>
+    </main>
+{{else}}
+    <div class="workspace">
+        <aside class="sidebar">
+            <a class="brand" href="{{.Base}}/"><span class="brand-mark">i</span><strong>iPay</strong></a>
+            <span class="portal-name">{{.Portal}}</span>
+            <nav aria-label="{{.Portal}}导航">
+                <a href="{{.Base}}/" {{if eq .Section "dashboard"}}aria-current="page"{{end}}>概览</a>
+                {{if .Admin}}
+                    <p class="nav-group">商户接入</p>
+                    <a href="/manager/merchants" {{if eq .Section "merchants"}}aria-current="page"{{end}}>商户管理</a>
+                    <a href="/manager/apps" {{if or (eq .Section "apps") (eq .Section "issued")}}aria-current="page"{{end}}>应用管理</a>
+                {{else}}
+                    <p class="nav-group">应用接入</p>
+                    <a href="/merchant/app" {{if eq .Section "app"}}aria-current="page"{{end}}>我的应用</a>
+                {{end}}
+                <p class="nav-group">交易管理</p>
+                <a href="{{.Base}}/orders" {{if or (eq .Section "orders") (eq .Section "order")}}aria-current="page"{{end}}>支付订单</a>
+                <a href="{{.Base}}/refunds" {{if or (eq .Section "refunds") (eq .Section "refund")}}aria-current="page"{{end}}>退款订单</a>
+                <a href="{{.Base}}/deliveries" {{if eq .Section "deliveries"}}aria-current="page"{{end}}>商户通知</a>
+            </nav>
+            <a class="switch-portal" href="/">切换后台 <span aria-hidden="true">↗</span></a>
+        </aside>
+        <div class="surface">
+            <header class="topbar">
+                <span>{{.Portal}}</span>
+                <div class="identity">
+                    {{if .Admin}}<span>运营账号</span>{{else}}<span>{{.App.Name}}</span>{{end}}
+                    {{if .SignedIn}}<form method="post" action="{{.Base}}/logout"><button class="text-button">退出</button></form>{{end}}
+                </div>
+            </header>
+            <main class="content">
+                <div class="heading">
+                    <h1>{{.Title}}</h1>
+                    {{if and .Admin (eq .Section "merchants")}}<a class="primary" href="/manager/merchants?new=1">新建商户</a>{{end}}
+                    {{if and .Admin (eq .Section "apps")}}<a class="primary" href="/manager/apps?new=1&amp;mchNo={{.Filter.MerchantID}}">新建应用</a>{{end}}
+                    {{if and (not .Admin) (or (eq .Section "orders") (eq .Section "dashboard"))}}<a class="primary" href="/merchant/orders?new=1">新建订单</a>{{end}}
+                </div>
+                {{if .Notice}}<p class="feedback success" role="status">{{.Notice}}</p>{{end}}
+
+                {{if eq .Section "dashboard"}}
+                    <div class="metrics">
+                        {{range .Metrics}}
+                            <a class="metric" href="{{$.Base}}/{{.Section}}">
+                                <span>{{.Label}}</span><strong>{{.Total}}</strong><span class="metric-link">查看明细 <span aria-hidden="true">→</span></span>
+                            </a>
+                        {{end}}
+                    </div>
+                    <section class="panel">
+                        <div class="panel-heading"><h2>最近支付订单</h2><a href="{{.Base}}/orders">全部订单 →</a></div>
+                        {{template "orders" .}}
+                    </section>
+                {{else if eq .Section "app"}}
+                    <section class="panel inset">
+                        <dl class="details">
+                            <div><dt>应用名称</dt><dd>{{.App.Name}}</dd></div>
+                            <div><dt>应用 ID</dt><dd><code>{{.App.ID}}</code></dd></div>
+                            <div><dt>商户号</dt><dd><code>{{.App.MerchantID}}</code></dd></div>
+                            <div><dt>创建时间（UTC+8）</dt><dd>{{date .App.CreatedAt}}</dd></div>
+                            <div><dt>交易通知</dt><dd>{{if .App.Notify}}已启用{{else}}未启用{{end}}</dd></div>
+                            <div><dt>支付渠道</dt><dd>模拟支付（MOCK_PAY）</dd></div>
+                        </dl>
+                    </section>
+                {{else if eq .Section "issued"}}
+                    <section class="panel inset field-stack">
+                        <div><h2>{{.IssuedApp.Name}}</h2><p class="hint">请保存应用密钥。应用列表只显示应用 ID。</p></div>
+                        <label>应用 ID<input value="{{.IssuedApp.ID}}" readonly spellcheck="false"></label>
+                        <label>应用密钥<input value="{{.IssuedApp.Secret}}" readonly spellcheck="false" autocomplete="off"></label>
+                        <div class="actions"><a class="primary" href="/merchant/login">打开商户后台</a><a class="button" href="/manager/apps">返回应用列表</a></div>
+                    </section>
+                {{else if eq .Section "result"}}
+                    <section class="panel inset">
+                        <p class="feedback problem" role="alert">{{.Problem}}</p>
+                        <a class="button" href="{{.ReturnURL}}">返回</a>
+                    </section>
+                {{else if eq .Section "order"}}
+                    {{template "order" .}}
+                {{else if eq .Section "refund"}}
+                    {{template "refund" .}}
+                {{else}}
+                    {{if .New}}{{template "new-form" .}}{{end}}
+                    <section class="panel">
+                        {{template "filters" .}}
+                        {{if eq .Section "orders"}}{{template "orders" .}}{{end}}
+                        {{if eq .Section "refunds"}}{{template "refunds" .}}{{end}}
+                        {{if eq .Section "merchants"}}{{template "merchants" .}}{{end}}
+                        {{if eq .Section "apps"}}{{template "apps" .}}{{end}}
+                        {{if eq .Section "deliveries"}}{{template "deliveries" .}}{{end}}
+                        <div class="pagination">
+                            <span>共 {{.Total}} 条 · 第 {{.Filter.Page}} 页</span>
+                            <div class="actions">
+                                {{if .Previous}}<a class="button" href="{{.Previous}}">上一页</a>{{end}}
+                                {{if .Next}}<a class="button" href="{{.Next}}">下一页</a>{{end}}
+                            </div>
+                        </div>
+                    </section>
+                {{end}}
+            </main>
+        </div>
+    </div>
+{{end}}
+</body>
+</html>
+
+{{define "filters"}}
+<form method="get" action="{{.Base}}/{{.Section}}" class="filters" aria-label="列表筛选">
+    {{if eq .Section "merchants"}}
+        <label>商户号或名称<input name="q" value="{{.Filter.Search}}" placeholder="输入完整商户号或名称"></label>
+    {{else if eq .Section "apps"}}
+        <label>应用 ID 或名称<input name="q" value="{{.Filter.Search}}" placeholder="输入完整应用 ID 或名称"></label>
+        <label>商户号<input name="mchNo" value="{{.Filter.MerchantID}}"></label>
+    {{else if eq .Section "deliveries"}}
+        <label>事件 ID<input name="q" value="{{.Filter.Search}}" placeholder="输入完整事件 ID"></label>
+    {{else}}
+        <label>订单号<input name="q" value="{{.Filter.Search}}" placeholder="平台单号或商户单号"></label>
+        <label>状态
+            <select name="status">
+                <option value="">全部状态</option>
+                {{if eq .Section "orders"}}
+                    <option value="PENDING" {{if eq .Filter.Status "PENDING"}}selected{{end}}>待支付</option>
+                    <option value="PAID" {{if eq .Filter.Status "PAID"}}selected{{end}}>已支付</option>
+                    <option value="CLOSED" {{if eq .Filter.Status "CLOSED"}}selected{{end}}>已关闭</option>
+                    <option value="REFUNDED" {{if eq .Filter.Status "REFUNDED"}}selected{{end}}>已全额退款</option>
+                {{else}}
+                    <option value="PENDING" {{if eq .Filter.Status "PENDING"}}selected{{end}}>退款处理中</option>
+                    <option value="SUCCEEDED" {{if eq .Filter.Status "SUCCEEDED"}}selected{{end}}>退款成功</option>
+                    <option value="FAILED" {{if eq .Filter.Status "FAILED"}}selected{{end}}>退款失败</option>
+                {{end}}
+            </select>
+        </label>
+    {{end}}
+    {{if and .Admin (or (eq .Section "orders") (eq .Section "refunds") (eq .Section "deliveries"))}}
+        <label>应用 ID<input name="appId" value="{{.Filter.AppID}}"></label>
+    {{end}}
+    <button class="primary">查找</button>
+    <a class="button" href="{{.Base}}/{{.Section}}">重置</a>
+</form>
+{{end}}
+
+{{define "new-form"}}
+{{if eq .Section "merchants"}}
+    <section class="panel inset">
+        <h2>新建商户</h2>
+        <form method="post" action="/manager/merchants" class="entry-form">
+            <label>商户号<input name="mchNo" maxlength="64" pattern="[A-Za-z0-9_\-]+" required></label>
+            <label>商户名称<input name="name" maxlength="60" required></label>
+            <div class="actions"><button class="primary">创建商户</button><a class="button" href="/manager/merchants">取消</a></div>
+        </form>
+    </section>
+{{else if eq .Section "apps"}}
+    <section class="panel inset">
+        <h2>新建应用</h2>
+        <form method="post" action="/manager/apps" class="entry-form">
+            <label>商户号<input name="mchNo" value="{{.Filter.MerchantID}}" maxlength="64" pattern="[A-Za-z0-9_\-]+" required></label>
+            <label>应用 ID<input name="appId" maxlength="64" pattern="[A-Za-z0-9_\-]+" required></label>
+            <label>应用名称<input name="name" maxlength="60" required></label>
+            {{if .NotifyEnabled}}<label class="check"><input type="checkbox" name="notify"> 启用交易通知</label>{{end}}
+            <div class="actions"><button class="primary">创建应用</button><a class="button" href="/manager/apps">取消</a></div>
+        </form>
+    </section>
+{{else if and (not .Admin) (eq .Section "orders")}}
+    <section class="panel inset">
+        <h2>新建模拟支付订单</h2>
+        <form method="post" action="/merchant/orders" class="entry-form">
+            <label>商户订单号<input name="mchOrderNo" value="{{.Reference}}" maxlength="64" pattern="[A-Za-z0-9_\-]+" required></label>
+            <label>商品名称<input name="subject" maxlength="60" required></label>
+            <label>支付金额（元）<input type="number" name="amount" min="0.01" max="9999999999.99" step="0.01" required></label>
+            <div class="actions"><button class="primary">创建订单</button><a class="button" href="/merchant/orders">取消</a></div>
+        </form>
+    </section>
+{{end}}
+{{end}}
+
+{{define "merchants"}}
+{{if .Merchants}}
+<div class="table-scroll"><table>
+    <thead><tr><th scope="col">商户名称</th><th scope="col">商户号</th><th scope="col">创建时间</th><th scope="col">操作</th></tr></thead>
+    <tbody>{{range .Merchants}}
+        <tr><td><strong>{{.Name}}</strong></td><td><code>{{.ID}}</code></td><td>{{date .CreatedAt}}</td>
+            <td class="row-actions"><a href="/manager/apps?mchNo={{.ID}}">查看应用</a><a href="/manager/apps?new=1&amp;mchNo={{.ID}}">新建应用</a></td></tr>
+    {{end}}</tbody>
+</table></div>
+{{else}}<p class="empty">没有匹配的商户</p>{{end}}
+{{end}}
+
+{{define "apps"}}
+{{if .Apps}}
+<div class="table-scroll"><table>
+    <thead><tr><th scope="col">应用名称</th><th scope="col">应用 ID</th><th scope="col">商户号</th><th scope="col">交易通知</th><th scope="col">创建时间</th><th scope="col">操作</th></tr></thead>
+    <tbody>{{range .Apps}}
+        <tr><td><strong>{{.Name}}</strong></td><td><code>{{.ID}}</code></td><td><code>{{.MerchantID}}</code></td>
+            <td>{{if .Notify}}已启用{{else}}未启用{{end}}</td><td>{{date .CreatedAt}}</td>
+            <td><a href="/manager/orders?appId={{.ID}}">查看订单</a></td></tr>
+    {{end}}</tbody>
+</table></div>
+{{else}}<p class="empty">没有匹配的应用</p>{{end}}
+{{end}}
+
+{{define "orders"}}
+{{if .Orders}}
+<div class="table-scroll"><table>
+    <thead><tr><th scope="col">支付订单</th>{{if .Admin}}<th scope="col">应用</th>{{end}}<th scope="col">金额</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col">操作</th></tr></thead>
+    <tbody>{{range .Orders}}
+        <tr><td><strong>{{.Subject}}</strong><small>{{.MerchantOrderNo}}</small></td>
+            {{if $.Admin}}<td><code>{{.AppID}}</code></td>{{end}}
+            <td class="number">{{money .Amount}}</td><td><span class="status s-{{.Status}}">{{status .Status false}}</span></td>
+            <td>{{date .CreatedAt}}</td><td><a href="{{$.Base}}/orders/{{.ID}}{{if $.Admin}}?appId={{.AppID}}{{end}}">详情</a></td></tr>
+    {{end}}</tbody>
+</table></div>
+{{else}}<p class="empty">没有匹配的支付订单</p>{{end}}
+{{end}}
+
+{{define "refunds"}}
+{{if .Refunds}}
+<div class="table-scroll"><table>
+    <thead><tr><th scope="col">退款单号</th>{{if .Admin}}<th scope="col">应用</th>{{end}}<th scope="col">金额</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col">操作</th></tr></thead>
+    <tbody>{{range .Refunds}}
+        <tr><td><strong>{{.MerchantRefundNo}}</strong><small>{{.ID}}</small></td>
+            {{if $.Admin}}<td><code>{{.AppID}}</code></td>{{end}}
+            <td class="number">{{money .Amount}}</td><td><span class="status s-{{.Status}}">{{status .Status true}}</span></td>
+            <td>{{date .CreatedAt}}</td><td><a href="{{$.Base}}/refunds/{{.ID}}{{if $.Admin}}?appId={{.AppID}}{{end}}">详情</a></td></tr>
+    {{end}}</tbody>
+</table></div>
+{{else}}<p class="empty">没有匹配的退款订单</p>{{end}}
+{{end}}
+
+{{define "deliveries"}}
+{{if .Deliveries}}
+<div class="table-scroll"><table>
+    <thead><tr><th scope="col">通知事件</th>{{if .Admin}}<th scope="col">应用</th>{{end}}<th scope="col">投递状态</th><th scope="col">尝试次数</th><th scope="col">生成时间</th><th scope="col">下次尝试</th></tr></thead>
+    <tbody>{{range .Deliveries}}
+        <tr><td><strong>{{event .Event.Type}}</strong><small>{{.Event.ID}}</small></td>
+            {{if $.Admin}}<td><code>{{.Event.AppID}}</code></td>{{end}}
+            <td>{{if .Delivered}}<span class="status s-SUCCEEDED">已送达</span>{{else if .Exhausted}}<span class="status s-FAILED">已停止重试</span>{{else}}<span class="status s-PENDING">待投递</span>{{end}}</td>
+            <td class="number">{{.Attempts}}</td><td>{{date .Event.CreatedAt}}</td>
+            <td>{{if or .Delivered .Exhausted}}—{{else}}{{date .NextAttempt}}{{end}}</td></tr>
+    {{end}}</tbody>
+</table></div>
+{{else}}<p class="empty">没有匹配的通知记录</p>{{end}}
+{{end}}
+
+{{define "order"}}
+<section class="panel inset">
+    <div class="detail-heading"><h2>{{.Order.Subject}}</h2><span class="status s-{{.Order.Status}}">{{status .Order.Status false}}</span></div>
+    <dl class="details">
+        <div><dt>支付单号</dt><dd><code>{{.Order.ID}}</code></dd></div>
+        <div><dt>商户订单号</dt><dd><code>{{.Order.MerchantOrderNo}}</code></dd></div>
+        <div><dt>应用 ID</dt><dd><code>{{.Order.AppID}}</code></dd></div>
+        <div><dt>商户号</dt><dd><code>{{.Order.MerchantID}}</code></dd></div>
+        <div><dt>订单金额</dt><dd>{{money .Order.Amount}}</dd></div>
+        <div><dt>已退款金额</dt><dd>{{money .Order.RefundedAmount}}</dd></div>
+        <div><dt>支付渠道</dt><dd>{{.Order.WayCode}}</dd></div>
+        <div><dt>创建时间（UTC+8）</dt><dd>{{date .Order.CreatedAt}}</dd></div>
+    </dl>
+    <div class="actions">
+        <a class="button" href="{{.Base}}/orders">返回订单列表</a>
+        <a class="button" href="{{.Base}}/refunds?q={{.Order.ID}}">查看关联退款</a>
+    </div>
+</section>
+{{if and (not .Admin) (eq .Order.Status "PENDING") (eq .Order.WayCode "MOCK_PAY")}}
+    <section class="panel inset">
+        <h2>付款人收银台</h2>
+        {{if .CheckoutURL}}
+            <div class="field-stack">
+                <label>付款链接<input value="{{.CheckoutURL}}" readonly spellcheck="false"></label>
+                <p class="hint">链接有效至 {{date .CheckoutExpires}}（UTC+8）。</p>
+                <div class="actions"><a class="primary" href="{{.CheckoutPath}}" target="_blank" rel="noopener">打开收银台</a></div>
+            </div>
+        {{else}}
+            <form method="post" action="/merchant/orders/{{.Order.ID}}/checkout">
+                <button class="primary">生成付款链接</button>
+            </form>
+        {{end}}
+    </section>
+{{end}}
+{{if and .Admin (eq .Order.Status "PENDING") (eq .Order.WayCode "MOCK_PAY")}}
+    <section class="panel inset">
+        <h2>模拟支付</h2>
+        <form method="post" action="/manager/orders/{{.Order.ID}}/simulate" class="entry-form">
+            <input type="hidden" name="appId" value="{{.Order.AppID}}">
+            <label>模拟渠道令牌<input name="channelToken" type="password" autocomplete="off" required></label>
+            <div class="actions"><button class="primary">确认模拟支付成功</button></div>
+        </form>
+    </section>
+{{else if and (not .Admin) (eq .Order.Status "PENDING")}}
+    <section class="panel inset">
+        <h2>关单</h2>
+        <details><summary>关闭此订单</summary>
+            <form method="post" action="/merchant/orders/{{.Order.ID}}/close" class="entry-form">
+                <p class="hint">关闭后将无法继续支付此订单。</p>
+                <div class="actions"><button class="danger">确认关单</button></div>
+            </form>
+        </details>
+    </section>
+{{else if and (not .Admin) (eq .Order.Status "PAID")}}
+    <section class="panel inset">
+        <h2>申请退款</h2>
+        <form method="post" action="/merchant/orders/{{.Order.ID}}/refund" class="entry-form">
+            <label>商户退款单号<input name="mchRefundNo" value="{{.Reference}}" maxlength="64" pattern="[A-Za-z0-9_\-]+" required></label>
+            <label>退款金额（元）<input type="number" name="amount" min="0.01" max="{{amount .Order.Amount}}" step="0.01" required></label>
+            <label>退款原因<input name="reason" maxlength="60" placeholder="选填"></label>
+            <div class="actions"><button class="primary">提交退款</button></div>
+        </form>
+    </section>
+{{end}}
+{{end}}
+
+{{define "refund"}}
+<section class="panel inset">
+    <div class="detail-heading"><h2>{{.Refund.MerchantRefundNo}}</h2><span class="status s-{{.Refund.Status}}">{{status .Refund.Status true}}</span></div>
+    <dl class="details">
+        <div><dt>退款单号</dt><dd><code>{{.Refund.ID}}</code></dd></div>
+        <div><dt>支付订单</dt><dd><a href="{{.Base}}/orders/{{.Refund.OrderID}}{{if .Admin}}?appId={{.Refund.AppID}}{{end}}"><code>{{.Refund.OrderID}}</code></a></dd></div>
+        <div><dt>应用 ID</dt><dd><code>{{.Refund.AppID}}</code></dd></div>
+        <div><dt>退款金额</dt><dd>{{money .Refund.Amount}}</dd></div>
+        <div><dt>退款原因</dt><dd>{{if .Refund.Reason}}{{.Refund.Reason}}{{else}}—{{end}}</dd></div>
+        <div><dt>创建时间（UTC+8）</dt><dd>{{date .Refund.CreatedAt}}</dd></div>
+    </dl>
+    <a class="button" href="{{.Base}}/refunds">返回退款列表</a>
+</section>
+{{if and .Admin (eq .Refund.Status "PENDING")}}
+    <section class="panel inset">
+        <h2>录入模拟退款结果</h2>
+        <form method="post" action="/manager/refunds/{{.Refund.ID}}/simulate" class="entry-form">
+            <input type="hidden" name="appId" value="{{.Refund.AppID}}">
+            <label>模拟渠道令牌<input name="channelToken" type="password" autocomplete="off" required></label>
+            <label>处理结果<select name="result" required><option value="">请选择</option><option value="succeeded">退款成功</option><option value="failed">退款失败</option></select></label>
+            <div class="actions"><button class="primary">提交模拟结果</button></div>
+        </form>
+    </section>
+{{end}}
+{{end}}

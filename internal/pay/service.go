@@ -69,6 +69,10 @@ func (s *Service) FindApp(id string) (App, error) {
 	return readRecord(s, func(tx records) (App, error) { return tx.app(id) })
 }
 
+func (s *Service) FindMerchant(id string) (Merchant, error) {
+	return readRecord(s, func(tx records) (Merchant, error) { return tx.merchant(id) })
+}
+
 func orderKey(appID, merchantNo string) string {
 	return appID + "/" + merchantNo
 }

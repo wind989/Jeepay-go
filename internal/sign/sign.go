@@ -37,6 +37,10 @@ func Webhook(secret, appID, timestamp, eventID string, body []byte) string {
 	return mac(secret, "jeepay-notify-v1", appID, timestamp, eventID, bodyDigest(body))
 }
 
+func CheckoutLink(secret, appID, orderID, expires string) string {
+	return mac(secret, "ipay-mock-checkout-v1", appID, orderID, expires)
+}
+
 func Equal(a, b string) bool {
 	return hmac.Equal([]byte(a), []byte(b))
 }

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{.Title}} · iPay</title>
+    <link rel="stylesheet" href="/console.css">
+</head>
+<body class="theme-merchant">
+    <main class="entry checkout">
+        <div class="brand"><span class="brand-mark" aria-hidden="true">i</span><strong>iPay</strong></div>
+        <section class="panel checkout-panel">
+            <h1>{{.Title}}</h1>
+            {{if .Problem}}
+                <p class="feedback problem" role="alert">{{.Problem}}</p>
+            {{else}}
+                <div class="checkout-total">
+                    <span>订单金额</span>
+                    <strong>{{money .Order.Amount}}</strong>
+                </div>
+                <dl class="checkout-details">
+                    <div><dt>收款商户</dt><dd>{{.MerchantName}}</dd></div>
+                    <div><dt>订单说明</dt><dd>{{.Order.Subject}}</dd></div>
+                    <div><dt>支付单号</dt><dd><code>{{.Order.ID}}</code></dd></div>
+                </dl>
+                {{if eq .Order.Status "PENDING"}}
+                    <form method="post" class="field-stack">
+                        <p class="hint">此订单使用模拟渠道，不会扣款。</p>
+                        <button class="primary">模拟付款</button>
+                    </form>
+                {{else if eq .Order.Status "PAID"}}
+                    <p class="feedback success" role="status">模拟付款成功</p>
+                {{else if eq .Order.Status "REFUNDED"}}
+                    <p class="feedback success" role="status">订单已全额退款</p>
+                {{else}}
+                    <p class="feedback problem" role="status">订单已关闭，请联系商户。</p>
+                {{end}}
+            {{end}}
+        </section>
+    </main>
+</body>
+</html>

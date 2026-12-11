@@ -19,6 +19,11 @@ type records interface {
 	reservedAmount(orderID string) (int64, error)
 	delivery(id string) (Delivery, error)
 	dueDeliveries(now time.Time, limit int) ([]Delivery, error)
+	listMerchants(ConsoleFilter) (Page[Merchant], error)
+	listApps(ConsoleFilter) (Page[PublicApp], error)
+	listOrders(ConsoleFilter) (Page[Order], error)
+	listRefunds(ConsoleFilter) (Page[Refund], error)
+	listDeliveries(ConsoleFilter) (Page[Delivery], error)
 	insertMerchant(Merchant) error
 	insertApp(App) error
 	insertOrder(Order) error
