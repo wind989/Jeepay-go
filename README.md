@@ -71,7 +71,11 @@ docker compose up -d --build --wait
 python ./scripts/stack-smoke.py
 ```
 
+在独立的测试用 Compose 项目中，运行 `python ./scripts/stack-smoke.py --broker-recovery` 可以演练故障恢复。脚本停止 Broker，确认 100 笔模拟支付的通知全部写入 MySQL，再启动 Broker，并在 150 秒窗口内核对商户回执和出箱状态。
+
 Redis 对每个已验签应用固定窗口计数，满额返回 `429` 和 `Retry-After`。Redis 不可用时，启用限流的商户接口返回 `503`。订单状态变更和出箱记录在同一数据库事务提交。后台任务通过 `SKIP LOCKED` 领取到期记录，向 RocketMQ 发送事件 ID。消费者校验 MySQL 中的领取状态后发送签名通知，并持久化结果后确认消息。投递失败由数据库保存下一次尝试时间，重新经 RocketMQ 投递。接收方用事件 ID 去重，因为网络超时或节点故障可能导致同一事件重投。
+
+通知到期后先由 RocketMQ 分发。超过 20 秒仍待投递的事件由补偿任务从 MySQL 出箱领取。两条路径共用数据库中的投递租约和完成状态。
 
 ### Go 单进程演示和旧数据迁移
 

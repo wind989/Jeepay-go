@@ -14,6 +14,7 @@ import (
 // or a publisher stops between reserving and sending it.
 const dispatchLease = 45 * time.Second
 const deliveryLease = 20 * time.Second
+const recoveryGrace = 20 * time.Second
 
 var ErrDeliveryLeaseLost = errors.New("notification delivery lease lost")
 
@@ -38,7 +39,17 @@ func (store *MySQL) ReservePublications(ctx context.Context, limit int) ([]strin
 	return ids, err
 }
 
-func (store *MySQL) ClaimDelivery(ctx context.Context, id string) (DeliveryClaim, error) {
+// OverdueDeliveries allows time for broker delivery before making an event
+// eligible for direct recovery through the same delivery lease.
+func (store *MySQL) OverdueDeliveries(ctx context.Context, limit int) ([]string, error) {
+	now := time.Now().UTC()
+	var ids []string
+	err := dueEvents(store.db.WithContext(ctx).Model(&outboxEvent{}), now.Add(-recoveryGrace), limit).
+		Where("(claim_until IS NULL OR claim_until <= ?)", now).Pluck("id", &ids).Error
+	return ids, err
+}
+
+func (store *MySQL) ClaimDelivery(ctx context.Context, id string, overdue bool) (DeliveryClaim, error) {
 	var claim DeliveryClaim
 	err := store.mutate(ctx, func(tx records) error {
 		claim = DeliveryClaim{}
@@ -48,7 +59,11 @@ func (store *MySQL) ClaimDelivery(ctx context.Context, id string) (DeliveryClaim
 			return err
 		}
 		now := time.Now().UTC()
-		if row.Delivered || row.Exhausted || row.NextAttempt.After(now) ||
+		cutoff := now
+		if overdue {
+			cutoff = now.Add(-recoveryGrace)
+		}
+		if row.Delivered || row.Exhausted || row.NextAttempt.After(cutoff) ||
 			(row.ClaimUntil != nil && row.ClaimUntil.After(now)) {
 			return nil
 		}

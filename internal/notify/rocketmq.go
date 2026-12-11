@@ -9,6 +9,7 @@ import (
 
 	rocket "github.com/apache/rocketmq-clients/golang/v5"
 	"github.com/apache/rocketmq-clients/golang/v5/credentials"
+	v2 "github.com/apache/rocketmq-clients/golang/v5/protocol/v2"
 
 	"jeepay-go/internal/pay"
 )
@@ -23,7 +24,8 @@ type RocketMQ struct {
 
 type outbox interface {
 	ReservePublications(context.Context, int) ([]string, error)
-	ClaimDelivery(context.Context, string) (pay.DeliveryClaim, error)
+	OverdueDeliveries(context.Context, int) ([]string, error)
+	ClaimDelivery(context.Context, string, bool) (pay.DeliveryClaim, error)
 	CompleteDelivery(context.Context, pay.DeliveryClaim, bool) error
 }
 
@@ -32,7 +34,7 @@ type outbox interface {
 func (worker *Worker) RunRocketMQ(ctx context.Context, store outbox, config RocketMQ) {
 	defer worker.client.CloseIdleConnections()
 	var tasks sync.WaitGroup
-	tasks.Add(2)
+	tasks.Add(3)
 	go func() {
 		defer tasks.Done()
 		worker.retryBroker(ctx, "publisher", func() error { return worker.publish(ctx, store, config) })
@@ -41,7 +43,28 @@ func (worker *Worker) RunRocketMQ(ctx context.Context, store outbox, config Rock
 		defer tasks.Done()
 		worker.retryBroker(ctx, "consumer", func() error { return worker.consume(ctx, store, config) })
 	}()
+	go func() {
+		defer tasks.Done()
+		worker.recoverOverdue(ctx, store)
+	}()
 	tasks.Wait()
+}
+
+func (worker *Worker) recoverOverdue(ctx context.Context, store outbox) {
+	for ctx.Err() == nil {
+		ids, err := store.OverdueDeliveries(ctx, 8)
+		if err != nil && ctx.Err() == nil {
+			worker.logger.Warn("scan overdue outbox events", "error", err)
+		}
+		for _, id := range ids {
+			if err := worker.deliverOutboxEvent(ctx, store, id, true); err != nil && ctx.Err() == nil {
+				worker.logger.Warn("deliver overdue outbox event", "event_id", id, "error", err)
+			}
+		}
+		if !waitFor(ctx, time.Second) {
+			return
+		}
+	}
 }
 
 func (worker *Worker) retryBroker(ctx context.Context, role string, run func() error) {
@@ -104,16 +127,25 @@ func (worker *Worker) consume(ctx context.Context, store outbox, config RocketMQ
 	}
 	defer consumer.GracefulStop()
 	for ctx.Err() == nil {
-		messages, err := consumer.Receive(ctx, 1, 30*time.Second)
-		if err != nil {
+		// Use an explicit poll deadline so a long-poll timeout can be
+		// distinguished from a broker connection failure.
+		pollCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
+		messages, err := consumer.Receive(pollCtx, 4, time.Minute)
+		pollExpired := errors.Is(pollCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		var status *rocket.ErrRpcStatus
+		emptyPoll := errors.As(err, &status) && status.Code == int32(v2.Code_MESSAGE_NOT_FOUND)
+		// Preserve the consumer's queue position across empty polls and
+		// individual deadlines. Reconnect on other receive errors.
+		if err != nil && !emptyPoll && !pollExpired {
 			return err
 		}
-		if len(messages) == 0 {
-			waitFor(ctx, 100*time.Millisecond)
+		if len(messages) == 0 && !waitFor(ctx, 100*time.Millisecond) {
+			return nil
 		}
 		for _, message := range messages {
 			id := string(message.GetBody())
-			if err := worker.handleMessage(ctx, store, id); err != nil {
+			if err := worker.deliverOutboxEvent(ctx, store, id, false); err != nil {
 				if ctx.Err() == nil {
 					worker.logger.Warn("outbox message not acknowledged", "event_id", id, "error", err)
 				}
@@ -130,12 +162,12 @@ func (worker *Worker) consume(ctx context.Context, store outbox, config RocketMQ
 	return nil
 }
 
-func (worker *Worker) handleMessage(ctx context.Context, store outbox, id string) error {
+func (worker *Worker) deliverOutboxEvent(ctx context.Context, store outbox, id string, overdue bool) error {
 	if !pay.ValidID(id) {
 		worker.logger.Warn("discard invalid outbox message")
 		return nil
 	}
-	claim, err := store.ClaimDelivery(ctx, id)
+	claim, err := store.ClaimDelivery(ctx, id, overdue)
 	if errors.Is(err, pay.ErrNotFound) {
 		worker.logger.Warn("discard unknown outbox event", "event_id", id)
 		return nil
