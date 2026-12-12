@@ -17,6 +17,7 @@ import (
 )
 
 type Worker struct {
+	stats   deliveryStats
 	service *pay.Service
 	target  string
 	client  *http.Client
@@ -39,8 +40,19 @@ func ValidateTarget(raw string) error {
 }
 
 func New(service *pay.Service, target string, logger *slog.Logger) *Worker {
+	return NewWithConnections(service, target, logger, 4)
+}
+
+// NewWithConnections limits physical connections to the notification target.
+// Queueing for an HTTP/1 connection is included in the request timeout.
+func NewWithConnections(service *pay.Service, target string, logger *slog.Logger, limit int) *Worker {
+	if limit <= 0 {
+		limit = 4
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	transport.MaxIdleConnsPerHost = limit
+	transport.MaxConnsPerHost = limit
 	return &Worker{
 		service: service, target: target, logger: logger,
 		client: &http.Client{

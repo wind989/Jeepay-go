@@ -32,6 +32,7 @@ type Limiter interface {
 }
 
 type Options struct {
+	Metrics http.Handler
 	Limiter Limiter
 	Ready   func(context.Context) error
 }
@@ -64,6 +65,15 @@ func NewGateway(service *pay.Service, adminToken, channelToken string, logger *s
 		write(w, http.StatusOK, envelope{Code: "OK", Data: map[string]string{"status": "up"}})
 	}))
 	router.GET("/readyz", gin.WrapF(api.ready))
+	if options.Metrics != nil {
+		router.GET("/metrics", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+			if !authorized(r, adminToken) {
+				write(w, http.StatusUnauthorized, envelope{Code: "UNAUTHORIZED"})
+				return
+			}
+			options.Metrics.ServeHTTP(w, r)
+		}))
+	}
 	admin := router.Group("/admin/merchants")
 	admin.POST("", gin.WrapF(api.protected(adminToken, http.StatusCreated, api.createMerchant)))
 	admin.POST("/:mchNo/apps", func(c *gin.Context) {
@@ -95,11 +105,14 @@ func (api *API) ready(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, envelope{Code: "OK", Data: map[string]string{"status": "ready"}})
 }
 
+func authorized(r *http.Request, token string) bool {
+	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return token != "" && ok && sign.Equal(token, bearer)
+}
+
 func (api *API) protected(token string, status int, op operation) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		authorization := r.Header.Get("Authorization")
-		bearer, ok := strings.CutPrefix(authorization, "Bearer ")
-		if token == "" || !ok || !sign.Equal(token, bearer) {
+		if !authorized(r, token) {
 			write(w, http.StatusUnauthorized, envelope{Code: "UNAUTHORIZED"})
 			return
 		}

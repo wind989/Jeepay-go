@@ -39,56 +39,103 @@ func (store *MySQL) ReservePublications(ctx context.Context, limit int) ([]strin
 	return ids, err
 }
 
-// OverdueDeliveries allows time for broker delivery before making an event
-// eligible for direct recovery through the same delivery lease.
-func (store *MySQL) OverdueDeliveries(ctx context.Context, limit int) ([]string, error) {
-	now := time.Now().UTC()
-	var ids []string
-	err := dueEvents(store.db.WithContext(ctx).Model(&outboxEvent{}), now.Add(-recoveryGrace), limit).
-		Where("(claim_until IS NULL OR claim_until <= ?)", now).Pluck("id", &ids).Error
-	return ids, err
+// ClaimOverdue locks only the rows this replica can take now. Commit before
+// calling the merchant. A batch shares a nonce, always checked together with ID.
+func (store *MySQL) ClaimOverdue(ctx context.Context, limit int) ([]DeliveryClaim, error) {
+	return store.claimBatch(ctx, nil, limit)
 }
 
-func (store *MySQL) ClaimDelivery(ctx context.Context, id string, overdue bool) (DeliveryClaim, error) {
-	var claim DeliveryClaim
+func (store *MySQL) ClaimMessages(ctx context.Context, ids []string) ([]DeliveryClaim, error) {
+	return store.claimBatch(ctx, ids, len(ids))
+}
+
+func (store *MySQL) claimBatch(ctx context.Context, messages []string, limit int) ([]DeliveryClaim, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	var claims []DeliveryClaim
 	err := store.mutate(ctx, func(tx records) error {
-		claim = DeliveryClaim{}
-		r := tx.(sqlRecords)
-		row, err := findOne[outboxEvent](r.lock(), "id = ?", id)
-		if err != nil {
-			return err
-		}
+		claims = nil
+		db := tx.(sqlRecords).db
 		now := time.Now().UTC()
-		cutoff := now
-		if overdue {
-			cutoff = now.Add(-recoveryGrace)
+		var rows []outboxEvent
+		query := db.Model(&outboxEvent{}).Where("(claim_until IS NULL OR claim_until <= ?)", now)
+		if messages == nil {
+			query = dueEvents(query, now.Add(-recoveryGrace), limit).Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+		} else {
+			// Wait for competing transactions before deciding whether an MQ ID can be ACKed.
+			query = query.Where("id IN ? AND delivered=0 AND exhausted=0 AND next_attempt<=?", messages, now).
+				Order("id").Clauses(clause.Locking{Strength: "UPDATE"})
 		}
-		if row.Delivered || row.Exhausted || row.NextAttempt.After(cutoff) ||
-			(row.ClaimUntil != nil && row.ClaimUntil.After(now)) {
-			return nil
+		err := query.Find(&rows).Error
+		if err != nil || len(rows) == 0 {
+			return err
 		}
 		token, err := randomID("", 16)
 		if err != nil {
 			return err
 		}
-		claim = DeliveryClaim{Event: row.Event, Token: token}
-		return r.db.Model(&outboxEvent{}).Where("id = ?", id).Updates(map[string]any{
-			"claim_token": token, "claim_until": now.Add(deliveryLease),
+		ids := make([]string, len(rows))
+		for i, r := range rows {
+			ids[i] = r.ID
+			claims = append(claims, DeliveryClaim{Event: r.Event, Token: token})
+		}
+		return db.Model(&outboxEvent{}).Where("id IN ?", ids).Updates(map[string]any{
+			"claim_token": token, "claim_until": time.Now().UTC().Add(deliveryLease),
 		}).Error
 	})
-	return claim, err
+	if err != nil {
+		return nil, err
+	}
+	return claims, nil
 }
 
-func (store *MySQL) CompleteDelivery(ctx context.Context, claim DeliveryClaim, sent bool) error {
+// MarkDelivered persists the successful subset of a single claim batch.
+// The ID and nonce guard every row against completion by an expired owner.
+func (store *MySQL) MarkDelivered(ctx context.Context, ids []string, token string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if token == "" {
+		return ErrDeliveryLeaseLost
+	}
+	result := store.db.WithContext(ctx).Model(&outboxEvent{}).
+		Where("id IN ? AND claim_token = ? AND delivered = ?", ids, token, false).
+		Updates(map[string]any{"attempts": gorm.Expr("attempts + 1"), "delivered": true,
+			"claim_token": "", "claim_until": nil})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != int64(len(ids)) {
+		return ErrDeliveryLeaseLost
+	}
+	return nil
+}
+
+func (store *MySQL) RecordFailure(ctx context.Context, claim DeliveryClaim) error {
+	if claim.Token == "" {
+		return ErrDeliveryLeaseLost
+	}
 	return store.mutate(ctx, func(tx records) error {
 		r := tx.(sqlRecords)
 		row, err := findOne[outboxEvent](r.lock(), "id = ?", claim.Event.ID)
 		if err != nil {
 			return err
 		}
-		if claim.Token == "" || row.ClaimToken != claim.Token {
+		if row.ClaimToken != claim.Token {
 			return ErrDeliveryLeaseLost
 		}
-		return r.saveDelivery(deliveryResult(row.delivery(), sent, time.Now().UTC()))
+		return r.saveDelivery(deliveryResult(row.delivery(), false, time.Now().UTC()))
 	})
+}
+
+// OutboxDepth reads the shared queue. Age is measured from the next eligible
+// attempt, not the original order time. Backoff is not counted as lag.
+func (store *MySQL) OutboxDepth(ctx context.Context) (pending, exhausted, lag int64, err error) {
+	err = store.db.WithContext(ctx).Raw(`
+ SELECT COUNT(CASE WHEN exhausted=0 THEN 1 END),
+ COUNT(CASE WHEN exhausted=1 THEN 1 END),
+ COALESCE(GREATEST(0,TIMESTAMPDIFF(SECOND,MIN(CASE WHEN exhausted=0 THEN next_attempt END),UTC_TIMESTAMP())),0)
+ FROM outbox_events WHERE delivered=0`).Row().Scan(&pending, &exhausted, &lag)
+	return
 }

@@ -133,6 +133,14 @@ func run(logger *slog.Logger) error {
 		}
 		return nil
 	}
+	connLimit, err := strconv.Atoi(env("NOTIFY_MAX_CONNECTIONS", "4"))
+	if err != nil || connLimit < 1 || connLimit > 28 {
+		return fmt.Errorf("NOTIFY_MAX_CONNECTIONS must be between 1 and 28")
+	}
+	worker := notify.NewWithConnections(service, notifyURL, logger, connLimit)
+	if notifyURL != "" && mq.Endpoint != "" {
+		options.Metrics = outboxMetrics(sqlStore, worker)
+	}
 	server := &http.Server{
 		Addr:              env("HTTP_ADDR", "127.0.0.1:9216"),
 		Handler:           httpapi.NewGateway(service, admin, channel, logger, options),
@@ -156,7 +164,6 @@ func run(logger *slog.Logger) error {
 		if notifyURL == "" {
 			return
 		}
-		worker := notify.New(service, notifyURL, logger)
 		if mq.Endpoint != "" {
 			worker.RunRocketMQ(ctx, sqlStore, mq)
 		} else {
